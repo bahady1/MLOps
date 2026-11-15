@@ -1,0 +1,46 @@
+# Assignment 2: Continuous Integration with Azure DevOps
+#
+# TODO:
+# - trigger automatically on pushes to main
+# - use ubuntu-latest
+# - use Python 3.12
+# - install requirements.txt
+# - run the tests
+# - publish an artifact containing the application
+# - make the pipeline fail if tests fail
+
+trigger:
+  # TODO
+  - main
+
+pool:
+  # TODO
+  vmImage: 'ubuntu-latest'
+
+
+steps:
+  # TODO
+  - task: UsePythonVersion@0
+    inputs:
+      versionSpec: '3.12'
+      addToPath: true
+    displayName: 'Use Python 3.12'
+  
+  # install dependencies
+  - script: |
+      python -m pip install --upgrade pip
+      pip install -r requirements.txt
+    displayName: 'Install dependencies'
+
+  # run automated tests
+  - script: |
+      python -m pytest tests/ -v
+    displayName: 'Run tests'
+
+  # publish application artifact
+  - task: PublishBuildArtifacts@1
+    inputs:
+      targetPath: '$(Build.ArtifactStagingDirectory)/app'
+      artifact: 'hello-app'
+      publishLocation: 'pipeline'
+    displayName: 'Publish artifact'
