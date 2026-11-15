@@ -40,7 +40,7 @@ steps:
   # publish application artifact
   - task: PublishBuildArtifacts@1
     inputs:
-      targetPath: '$(Build.ArtifactStagingDirectory)/app'
+      targetPath: '$(Build.SourcesDirectory)/app'
       artifact: 'hello-app'
       publishLocation: 'pipeline'
     displayName: 'Publish artifact'
