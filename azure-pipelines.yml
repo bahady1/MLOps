@@ -38,7 +38,7 @@ steps:
     displayName: 'Run tests'
 
   # publish application artifact
-  - task: PublishBuildArtifacts@1
+  - task: PublishPipelineArtifact@1
     inputs:
       targetPath: '$(Build.SourcesDirectory)/app'
       artifact: 'hello-app'
