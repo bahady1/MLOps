@@ -1,0 +1,91 @@
+name: 03 - Retraining and Redeployment
+run-name: Retraining triggered by monitoring run ${{ inputs.monitoring_run_id }}
+
+# Automatic: Pipeline 2 dispatches this workflow only when it detects drift.
+# The first steps reject any run that has no matching drift result.
+on:
+  workflow_dispatch:
+    inputs:
+      monitoring_run_id:
+        description: Pipeline 2 run that detected drift (set automatically)
+        type: string
+        required: true
+
+permissions:
+  contents: read
+  actions: read   # download the monitoring result of the Pipeline 2 run
+
+env:
+  QUALITY_THRESHOLD: '0.70'
+
+jobs:
+  retrain:
+    name: Retrain and publish Model B
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Verify the triggering run is Pipeline 2
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.monitoring_run_id }}
+        run: |
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]] || { echo "::error::Invalid run id"; exit 1; }
+          path=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" --jq .path)
+          if [[ "${path%@*}" != .github/workflows/02-monitor-drift.yml ]]; then
+            echo "::error::Run $RUN_ID is not a Pipeline 2 run"
+            exit 1
+          fi
+
+      - name: Download monitoring result
+        uses: actions/download-artifact@v7
+        with:
+          name: monitoring-result
+          path: artifacts/monitoring-result
+          run-id: ${{ inputs.monitoring_run_id }}
+          github-token: ${{ github.token }}
+
+      - name: Verify drift was detected
+        run: |
+          cat artifacts/monitoring-result/monitoring_result.json
+          jq -e '.drift_detected == true' artifacts/monitoring-result/monitoring_result.json
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+          cache: pip
+
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt
+
+      - name: Prepare updated training data
+        run: python data/generate_data.py
+
+      - name: Train Model B
+        run: >
+          python -m app.train
+          --train data/train_AB.csv
+          --model artifacts/deployed-model/model.joblib
+          --metrics artifacts/deployed-model/train_metrics.json
+          --version B
+
+      - name: Evaluate Model B on Test C
+        run: >
+          python -m app.predict
+          --model artifacts/deployed-model/model.joblib
+          --data data/test_C.csv
+          --metrics artifacts/deployed-model/test_metrics.json
+
+      - name: Quality gate
+        run: >
+          python -m app.quality_gate
+          --metrics artifacts/deployed-model/test_metrics.json
+          --threshold "$QUALITY_THRESHOLD"
+
+      # Only reached when the quality gate passed.
+      - name: Publish Model B
+        uses: actions/upload-artifact@v6
+        with:
+          name: deployed-model
+          path: artifacts/deployed-model/
+          if-no-files-found: error

@@ -1,0 +1,69 @@
+name: 01 - Initial Training
+
+# Automatic: runs on every push of code to main.
+# Report files are ignored so that documenting the results does not
+# publish Model A again on top of Model B.
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - '**.md'
+      - '**.pdf'
+      - '**.png'
+      - '**.PNG'
+
+permissions:
+  contents: read
+
+env:
+  QUALITY_THRESHOLD: '0.80'
+
+jobs:
+  train:
+    name: Train and publish Model A
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+          cache: pip
+
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt
+
+      - name: Generate datasets
+        run: python data/generate_data.py
+
+      - name: Run tests
+        run: python -m pytest tests/ -v
+
+      - name: Train Model A
+        run: >
+          python -m app.train
+          --train data/train_A.csv
+          --model artifacts/deployed-model/model.joblib
+          --metrics artifacts/deployed-model/train_metrics.json
+          --version A
+
+      - name: Evaluate Model A on Test A
+        run: >
+          python -m app.predict
+          --model artifacts/deployed-model/model.joblib
+          --data data/test_A.csv
+          --metrics artifacts/deployed-model/test_metrics.json
+
+      - name: Quality gate
+        run: >
+          python -m app.quality_gate
+          --metrics artifacts/deployed-model/test_metrics.json
+          --threshold "$QUALITY_THRESHOLD"
+
+      # Only reached when the quality gate passed.
+      - name: Publish Model A
+        uses: actions/upload-artifact@v6
+        with:
+          name: deployed-model
+          path: artifacts/deployed-model/
+          if-no-files-found: error

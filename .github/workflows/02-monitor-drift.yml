@@ -1,0 +1,117 @@
+name: 02 - Monitoring and Drift Detection
+
+# Manual: started with "Run workflow" on the GitHub website.
+on:
+  workflow_dispatch:
+    inputs:
+      scenario:
+        description: Production data to monitor
+        type: choice
+        options: [normal, drift]
+        default: normal
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  monitor:
+    name: Monitor deployed model
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read   # find and download artifacts of other runs
+    outputs:
+      drift_detected: ${{ steps.drift.outputs.drift_detected }}
+    env:
+      SCENARIO: ${{ inputs.scenario }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+          cache: pip
+
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt
+
+      # The newest deployed-model comes from Pipeline 1 (A) or Pipeline 3 (B).
+      - name: Find latest published model
+        id: model
+        run: |
+          run_id=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=deployed-model&per_page=100" \
+            --jq '[.artifacts[] | select(.expired == false and .workflow_run.head_branch == "main")]
+                  | sort_by(.created_at) | last | .workflow_run.id // empty')
+          if [ -z "$run_id" ]; then
+            echo "::error::No deployed-model artifact found. Run Pipeline 1 first."
+            exit 1
+          fi
+          echo "Using deployed-model from run $run_id"
+          echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
+
+      - name: Download deployed model
+        uses: actions/download-artifact@v7
+        with:
+          name: deployed-model
+          path: artifacts/deployed-model
+          run-id: ${{ steps.model.outputs.run_id }}
+          github-token: ${{ github.token }}
+
+      - name: Prepare production data
+        run: |
+          python data/generate_data.py
+          case "$SCENARIO" in
+            normal) cp data/test_A.csv data/production.csv ;;
+            drift)  cp data/test_B.csv data/production.csv ;;
+            *) echo "::error::Unknown scenario: $SCENARIO"; exit 1 ;;
+          esac
+
+      - name: Evaluate deployed model on production data
+        run: >
+          python -m app.predict
+          --model artifacts/deployed-model/model.joblib
+          --data data/production.csv
+          --metrics artifacts/production_metrics.json
+
+      - name: Check for drift
+        id: drift
+        run: |
+          python -m app.check_drift \
+            --metrics artifacts/production_metrics.json \
+            --scenario "$SCENARIO" \
+            --result artifacts/monitoring-result/monitoring_result.json
+          result=artifacts/monitoring-result/monitoring_result.json
+          echo "drift_detected=$(jq -r .drift_detected "$result")" >> "$GITHUB_OUTPUT"
+          {
+            echo "## $(jq -r .decision "$result")"
+            echo '```json'
+            cat "$result"
+            echo
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Publish monitoring result
+        uses: actions/upload-artifact@v6
+        with:
+          name: monitoring-result
+          path: artifacts/monitoring-result/
+          if-no-files-found: error
+
+  trigger-retraining:
+    name: Trigger Pipeline 3
+    needs: monitor
+    if: needs.monitor.outputs.drift_detected == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write  # start Pipeline 3
+    steps:
+      - name: Start retraining workflow
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >
+          gh workflow run 03-retrain-model.yml
+          --repo "$GITHUB_REPOSITORY"
+          --ref main
+          -f monitoring_run_id="$GITHUB_RUN_ID"
